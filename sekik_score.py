@@ -25,6 +25,7 @@ import json
 import math
 import os
 import statistics
+import sys
 import time
 import xml.etree.ElementTree as ET
 import zipfile
@@ -359,12 +360,17 @@ def score_f(series):
     """series: [(date, per, pbr), ...] 오래된 순. 현재 = 마지막."""
     if not series or len(series) < 12:
         return None
+    series = [(d, p or 0, b or 0) for d, p, b in series]
     _, per, pbr = series[-1]
+    if pbr <= 0:
+        return None
     if pbr > PBR_CAP:
         return {"per": per, "pbr": pbr, "label": "PBR 10배 초과", "pts": 0, "max": 10, "pbrOver10": True}
     use_per = per > 0 and sum(1 for _, p, _ in series if p > 0) >= len(series) * 0.8
     xs = [p for _, p, _ in series if p > 0] if use_per else [b for _, _, b in series if b > 0]
     cur = per if use_per else pbr
+    if not xs or not cur or cur <= 0:
+        return None
     pc = pctile(xs, cur)
     label, pts = ("낮음", 10) if pc <= HIST_LOW else ("높음", 2) if pc > HIST_HIGH else ("범위 안", 6)
     return {"per": round(per, 2), "pbr": round(pbr, 2), "basis": "PER" if use_per else "PBR",
@@ -427,6 +433,7 @@ def market_indicators():
 def run(all_bars, source=""):
     """screen.py 가 받은 all_bars: {code: (meta, bars)} 로 전 종목 숫자 점수를 계산해 저장."""
     now = datetime.now(KST)
+    t0 = time.time()
     notes = []
     codes = list(all_bars)
 
@@ -436,6 +443,7 @@ def run(all_bars, source=""):
         try:
             yrs = list(range(now.year - 4, now.year + 1))
             qtrs, fs_of = fetch_quarters(key, codes, yrs)
+            print(f"[박세익] DART 완료 ({time.time()-t0:.0f}초)", flush=True)
         except Exception as e:  # noqa
             notes.append(f"DART 실패: {str(e)[:200]}")
     else:
@@ -444,12 +452,15 @@ def run(all_bars, source=""):
     hist = {}
     try:
         hist = krx_fundamental_history()
+        print(f"[박세익] KRX PER·PBR 이력 {len(hist)}종목 ({time.time()-t0:.0f}초)", flush=True)
     except Exception as e:  # noqa
         notes.append(f"KRX PER·PBR 이력 실패: {str(e)[:200]}")
 
     mkt = market_proxy(all_bars)
     stocks = {}
+    bad = 0
     for code, (meta, bars) in all_bars.items():
+      try:
         bars = sorted((b for b in bars if b["close"] > 0), key=lambda b: b["date"])
         bc = score_bc(qtrs.get(code, {}))
         e = score_e(bars, mkt)
@@ -466,6 +477,13 @@ def run(all_bars, source=""):
                         "fs": fs_of.get(code),
                         "quarters": [[f"{y}Q{qq}", q[(y, qq)]["rev"], q[(y, qq)]["op"]] for y, qq in sorted(q)[-8:]],
                         **parts, "numeric": got, "numericMax": mx, "sell": sell}
+      except Exception as ex:  # noqa — 한 종목 오류로 전체가 멈추지 않게
+        bad += 1
+        if bad <= 5:
+            print(f"종목 {code} 점수 오류: {ex!r}", file=sys.stderr, flush=True)
+    if bad:
+        notes.append(f"점수 계산 오류 {bad}종목은 제외됨")
+    print(f"[박세익] 종목 점수 {len(stocks)}개 ({time.time()-t0:.0f}초)", flush=True)
 
     # 검증용 로그: 삼성전자
     s = stocks.get("005930")
