@@ -1,0 +1,24 @@
+{
+ "generatedAt": "2026-12-13T14:11:33+09:00",
+ "KOSPI": {
+  "close": 5064.32,
+  "weekRsi": 37.8,
+  "weekRsiMin8w": 33.8,
+  "macdOsc": -181.76,
+  "macdOscPrev": -210.72,
+  "ma5m": 5934.9
+ },
+ "KOSDAQ": {
+  "close": 707.88,
+  "weekRsi": 40.5,
+  "weekRsiMin8w": 31.0,
+  "macdOsc": -2.66,
+  "macdOscPrev": -5.48,
+  "ma5m": 771.8
+ },
+ "foreignNetKOSPI": {
+  "last5": -5775200174805,
+  "last20": -5914972511896,
+  "prev20": -10937102664394
+ }
+}
