@@ -414,6 +414,14 @@ def main():
     else:
         sys.exit("모든 데이터 소스 실패\n" + "\n".join(errors))
     run(*data)
+    # 박세익 기준 숫자 점수 (실패해도 기존 스크리너 결과는 그대로 저장됨)
+    try:
+        import sekik_score
+        all_bars, source, _ = data
+        cleaned = {code: (meta, [clean_bar(b) for b in bars]) for code, (meta, bars) in all_bars.items()}
+        sekik_score.run(cleaned, source)
+    except Exception as e:  # noqa
+        print("박세익 점수 실패:", e, file=sys.stderr)
 
 
 if __name__ == "__main__":
