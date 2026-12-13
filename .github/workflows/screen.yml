@@ -9,10 +9,16 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: screen
+  cancel-in-progress: false
+
 jobs:
   screen:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 110
+    env:
+      PYTHONUNBUFFERED: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -24,10 +30,10 @@ jobs:
         run: pip install requests "pykrx>=1.2.9"
 
       - name: 종목 계산
+        timeout-minutes: 40
         env:
           KRX_ID: ${{ secrets.KRX_ID }}
           KRX_PW: ${{ secrets.KRX_PW }}
-          DART_KEY: ${{ secrets.DART_KEY }}
         run: python screen.py
 
       - name: 결과 저장
@@ -36,5 +42,41 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add results/
           git diff --cached --quiet || git commit -m "스크리너 결과 $(date -u +%F)"
+          git pull --rebase
+          git push
+
+      # ---- 박세익 숫자 점수: 실패하거나 오래 걸려도 위 스크리너 결과에는 영향 없음 ----
+      - name: 박세익 캐시 불러오기
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.sekik_cache
+          key: sekik-${{ github.run_id }}
+          restore-keys: sekik-
+
+      - name: 박세익 점수 계산
+        id: sekik
+        continue-on-error: true
+        timeout-minutes: 55
+        env:
+          KRX_ID: ${{ secrets.KRX_ID }}
+          KRX_PW: ${{ secrets.KRX_PW }}
+          DART_KEY: ${{ secrets.DART_KEY }}
+          SEKIK_BUDGET_MIN: "45"
+        run: python sekik_job.py
+
+      - name: 박세익 캐시 저장
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.sekik_cache
+          key: sekik-${{ github.run_id }}
+
+      - name: 박세익 결과 저장
+        if: always()
+        run: |
+          git add results/sekik || exit 0
+          git diff --cached --quiet && exit 0
+          git commit -m "박세익 점수 $(date -u +%F)"
           git pull --rebase
           git push

@@ -36,6 +36,33 @@ import requests
 KST = timezone(timedelta(hours=9))
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results", "sekik")
 SHARD_SIZE = 100
+CACHE = os.path.expanduser(os.getenv("SEKIK_CACHE", "~/.sekik_cache"))
+BUDGET_MIN = float(os.getenv("SEKIK_BUDGET_MIN", "45"))   # 이 시간이 지나면 받기를 멈추고 다음 실행에서 이어 받음
+T0 = time.time()
+
+
+def over_budget():
+    return time.time() - T0 > BUDGET_MIN * 60
+
+
+def log(*a):
+    print(f"[박세익 {time.time()-T0:5.0f}s]", *a, flush=True)
+
+
+def _load(name):
+    try:
+        with open(os.path.join(CACHE, name), encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def _save(name, obj):
+    os.makedirs(CACHE, exist_ok=True)
+    tmp = os.path.join(CACHE, name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False, separators=(",", ":"))
+    os.replace(tmp, os.path.join(CACHE, name))
 
 # ---- 시스템이 정한 경계값 (박 대표가 숫자를 말하지 않은 곳) ----
 FLAT_GROWTH_PCT = 3.0   # 영업이익 증감이 ±3% 안이면 '정체'
@@ -170,37 +197,67 @@ def quarters_from_reports(reports):
     return out
 
 
+DEADLINE = {1: (5, 20), 2: (8, 20), 3: (11, 20), 4: (4, 5)}   # 제출 기한(4분기=다음 해)
+PERIOD_END = {1: (3, 31), 2: (6, 30), 3: (9, 30), 4: (12, 31)}
+
+
+def _final_after(y, q):
+    m, d = DEADLINE[q]
+    return date(y + 1 if q == 4 else y, m, d) + timedelta(days=21)
+
+
 def fetch_quarters(key, codes, years):
-    """codes: 종목코드 목록 → {code: {(y,q): {'rev','op'}}, 'fs': {code: CFS/OFS}}"""
+    """codes: 종목코드 목록 → ({code: {(y,q): {'rev','op'}}}, {code: CFS/OFS}).
+    받은 보고서는 캐시에 두고, 제출 기한이 3주 넘게 지난 보고서는 다시 받지 않는다."""
+    today = datetime.now(KST).date()
+    cache = _load("dart.json")          # {"y-q": {"fetched": "YYYY-MM-DD", "data": {code: [fs, acc]}}}
     cmap = dart_corp_codes(key)
     corp_of = {c: cmap[c] for c in codes if c in cmap}
     code_of = {v: k for k, v in corp_of.items()}
     corps = list(corp_of.values())
-    raw = {}   # code -> {(y,q): rows}
-    calls = 0
+    calls, skipped = 0, 0
     for y in years:
         for reprt, q in REPRTS:
+            k = f"{y}-{q}"
+            pm, pd_ = PERIOD_END[q]
+            if date(y, pm, pd_) >= today:
+                continue                                    # 아직 끝나지 않은 분기
+            ent = cache.get(k)
+            if ent and ent.get("fetched", "") >= _final_after(y, q).isoformat():
+                skipped += 1
+                continue                                    # 확정된 보고서
+            if over_budget():
+                log(f"시간 한도로 {k} 이후는 다음 실행에서 받음")
+                return _assemble(cache), True
+            data = {}
             for i in range(0, len(corps), 100):
                 rows = dart_multi(key, corps[i:i + 100], y, reprt)
                 calls += 1
+                per = {}
                 for r in rows:
                     code = code_of.get(r.get("corp_code"))
                     if code:
-                        raw.setdefault(code, {}).setdefault((y, q), []).append(r)
+                        per.setdefault(code, []).append(r)
+                for code, rs in per.items():
+                    fs, acc = pick_accounts(rs)
+                    if acc:
+                        data[code] = [fs, {kk: list(v) for kk, v in acc.items()}]
                 time.sleep(0.12)
-    print(f"DART 호출 {calls}회, 실적 있는 종목 {len(raw)}")
-    qtrs, fs_of = {}, {}
-    for code, reps in raw.items():
-        picked = {}
-        fs_used = None
-        for k, rows in reps.items():
-            fs, acc = pick_accounts(rows)
-            if acc:
-                picked[k] = acc
-                fs_used = fs_used or fs
-        qtrs[code] = quarters_from_reports(picked)
-        fs_of[code] = fs_used
-    return qtrs, fs_of
+            cache[k] = {"fetched": today.isoformat(), "data": data}
+            _save("dart.json", cache)
+            log(f"DART {k}: {len(data)}개 기업 (누적 호출 {calls}회)")
+    log(f"DART 완료: 호출 {calls}회, 확정이라 건너뛴 보고서 {skipped}개")
+    return _assemble(cache), False
+
+
+def _assemble(cache):
+    picked, fs_of = {}, {}
+    for k, ent in cache.items():
+        y, q = map(int, k.split("-"))
+        for code, (fs, acc) in ent.get("data", {}).items():
+            picked.setdefault(code, {})[(y, q)] = {kk: tuple(v) for kk, v in acc.items()}
+            fs_of.setdefault(code, fs)
+    return {code: quarters_from_reports(reps) for code, reps in picked.items()}, fs_of
 
 
 # ================================================================ 항목 B·C (실적)
@@ -323,16 +380,24 @@ def score_e(bars, mkt):
 
 # ================================================================ 항목 F (KRX 밸류에이션 이력)
 def krx_fundamental_history(years=HIST_YEARS):
-    """월말 기준 PER·PBR → {code: [(date, per, pbr), ...]} (pykrx, KRX 로그인)."""
+    """월말 기준 PER·PBR → ({code: [(date, per, pbr), ...]}, 중단 여부). 지난 월말 값은 캐시."""
     from pykrx import stock
     today = datetime.now(KST).date()
-    hist = {}
+    cache = _load("krx.json")           # {"YYYY-MM": {"date": d, "v": {code: [per, pbr]}}}
+    want, stopped = [], False
     for m in range(years * 12, -1, -1):
         y, mo = today.year, today.month - m
         while mo <= 0:
             mo += 12
             y -= 1
-        d = (date(y, mo, 28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)  # 월말
+        key = "now" if m == 0 else f"{y}-{mo:02d}"
+        want.append(key)
+        if key != "now" and key in cache:
+            continue
+        if over_budget():
+            stopped = True
+            break
+        d = (date(y, mo, 28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
         if m == 0:
             d = today - timedelta(days=1)
         for _ in range(7):
@@ -342,13 +407,23 @@ def krx_fundamental_history(years=HIST_YEARS):
                 except Exception:
                     df = None
                 if df is not None and len(df) and "PBR" in df.columns and df["PBR"].sum() > 0:
-                    for code, row in df.iterrows():
-                        hist.setdefault(code, []).append(
-                            (d.isoformat(), float(row.get("PER", 0) or 0), float(row.get("PBR", 0) or 0)))
+                    cache[key] = {"date": d.isoformat(), "v": {c: [round(float(r.get("PER", 0) or 0), 2),
+                                                                     round(float(r.get("PBR", 0) or 0), 2)]
+                                                                 for c, r in df.iterrows()}}
                     break
             d -= timedelta(days=1)
         time.sleep(0.2)
-    return hist
+    cache = {k: v for k, v in cache.items() if k in want}
+    _save("krx.json", cache)
+    hist = {}
+    for key in want:
+        ent = cache.get(key)
+        if not ent:
+            continue
+        for c, (per, pbr) in ent["v"].items():
+            hist.setdefault(c, []).append((ent["date"], per, pbr))
+    log(f"KRX PER·PBR 이력 {sum(1 for k in want if k in cache)}/{len(want)}개월")
+    return hist, stopped
 
 
 def pctile(xs, v):
@@ -433,7 +508,6 @@ def market_indicators():
 def run(all_bars, source=""):
     """screen.py 가 받은 all_bars: {code: (meta, bars)} 로 전 종목 숫자 점수를 계산해 저장."""
     now = datetime.now(KST)
-    t0 = time.time()
     notes = []
     codes = list(all_bars)
 
@@ -442,8 +516,9 @@ def run(all_bars, source=""):
     if key:
         try:
             yrs = list(range(now.year - 4, now.year + 1))
-            qtrs, fs_of = fetch_quarters(key, codes, yrs)
-            print(f"[박세익] DART 완료 ({time.time()-t0:.0f}초)", flush=True)
+            (qtrs, fs_of), cut = fetch_quarters(key, codes, yrs)
+            if cut:
+                notes.append("DART 실적을 일부만 받음: 다음 실행에서 이어 받음")
         except Exception as e:  # noqa
             notes.append(f"DART 실패: {str(e)[:200]}")
     else:
@@ -451,8 +526,9 @@ def run(all_bars, source=""):
 
     hist = {}
     try:
-        hist = krx_fundamental_history()
-        print(f"[박세익] KRX PER·PBR 이력 {len(hist)}종목 ({time.time()-t0:.0f}초)", flush=True)
+        hist, cut = krx_fundamental_history()
+        if cut:
+            notes.append("PER·PBR 이력을 일부만 받음: 다음 실행에서 이어 받음")
     except Exception as e:  # noqa
         notes.append(f"KRX PER·PBR 이력 실패: {str(e)[:200]}")
 
@@ -483,7 +559,7 @@ def run(all_bars, source=""):
             print(f"종목 {code} 점수 오류: {ex!r}", file=sys.stderr, flush=True)
     if bad:
         notes.append(f"점수 계산 오류 {bad}종목은 제외됨")
-    print(f"[박세익] 종목 점수 {len(stocks)}개 ({time.time()-t0:.0f}초)", flush=True)
+    log(f"종목 점수 {len(stocks)}개")
 
     # 검증용 로그: 삼성전자
     s = stocks.get("005930")

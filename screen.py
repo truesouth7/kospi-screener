@@ -414,15 +414,15 @@ def main():
     else:
         sys.exit("모든 데이터 소스 실패\n" + "\n".join(errors))
     run(*data)
-    # 박세익 기준 숫자 점수 (실패해도 기존 스크리너 결과는 그대로 저장됨)
+    # 박세익 점수는 다음 단계(sekik_job.py)에서 따로 계산: 시세만 넘겨 둔다
     try:
-        import sekik_score
+        import pickle
         all_bars, source, _ = data
         cleaned = {code: (meta, [clean_bar(b) for b in bars]) for code, (meta, bars) in all_bars.items()}
-        sekik_score.run(cleaned, source)
+        with open(os.getenv("SEKIK_BARS", "/tmp/sekik_bars.pkl"), "wb") as f:
+            pickle.dump((cleaned, source), f)
     except Exception as e:  # noqa
-        print("박세익 점수 실패:", e, file=sys.stderr)
-
+        print("박세익용 시세 저장 실패:", e, file=sys.stderr)
 
 if __name__ == "__main__":
     main()
