@@ -1,24 +1,24 @@
 {
- "generatedAt": "2026-12-25T11:22:22+09:00",
+ "generatedAt": "2026-12-28T11:16:59+09:00",
  "KOSPI": {
-  "close": 5246.43,
-  "weekRsi": 40.7,
+  "close": 5191.09,
+  "weekRsi": 40.0,
   "weekRsiMin8w": 33.8,
-  "macdOsc": -107.56,
-  "macdOscPrev": -146.26,
-  "ma5m": 5971.3
+  "macdOsc": -78.3,
+  "macdOscPrev": -107.57,
+  "ma5m": 5960.2
  },
  "KOSDAQ": {
-  "close": 737.23,
-  "weekRsi": 43.8,
-  "weekRsiMin8w": 31.0,
-  "macdOsc": 5.26,
-  "macdOscPrev": 2.32,
-  "ma5m": 777.7
+  "close": 743.23,
+  "weekRsi": 44.5,
+  "weekRsiMin8w": 34.0,
+  "macdOsc": 7.76,
+  "macdOscPrev": 5.26,
+  "ma5m": 778.9
  },
  "foreignNetKOSPI": {
-  "last5": -2245617439803,
-  "last20": -7370071973219,
-  "prev20": -17440512857157
+  "last5": -2032712748373,
+  "last20": -8587133097072,
+  "prev20": -14663203827075
  }
 }
